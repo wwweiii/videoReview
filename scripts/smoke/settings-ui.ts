@@ -187,12 +187,18 @@ export async function verifySettingsUi(videoPath: string, check: Check): Promise
     const sheet = workbook.getWorksheet('物品识别结果')!
     check('物品工作簿每帧一行，包含九个指定列', sheet.rowCount === retryTask.frames.length + 1 &&
       JSON.stringify(sheet.getRow(1).values) === JSON.stringify([undefined, '序号', '时间', '判定',
-        '异常类型', '异常说明', '证据', '置信度', '预览', '异常定位']))
+        '异常物品', '异常说明', '证据', '置信度', '预览', '异常定位']))
     const longRow = sheet.getRow(retryTask.frames.indexOf(failedRegion) + 2)
     const shortRow = sheet.getRow(retryTask.frames.indexOf(failedJudgment) + 2)
     check('物品工作簿根据内容调整列宽与行高，保留完整长说明', sheet.getColumn(1).width! < sheet.getColumn(5).width! &&
       longRow.height > shortRow.height && longRow.getCell(5).alignment.wrapText === true &&
       longRow.getCell(5).value === longDescription)
+    check('物品工作簿将异常判定标红，正常判定保持默认颜色并开启判定列筛选',
+      sheet.autoFilter === `C1:C${retryTask.frames.length + 1}` &&
+      (sheet.getColumn(3).width ?? 0) >= 10 &&
+      longRow.getCell(3).value === '异常' && longRow.getCell(3).font?.color?.argb === 'FFDC2626' &&
+      !longRow.getCell(3).font?.bold &&
+      shortRow.getCell(3).value === '正常' && shortRow.getCell(3).font?.color?.argb === undefined)
     const images = sheet.getImages()
     const findImage = (frameIndex: number, columnIndex: number) => images.find(({ range }) =>
       range.tl.nativeRow === retryTask.frames.findIndex(frame => frame.index === frameIndex) + 1 &&

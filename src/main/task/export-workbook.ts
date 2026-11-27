@@ -6,7 +6,12 @@ import path from 'node:path'
 import { finished } from 'node:stream/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 
+import { verdictExportText } from '@shared/task'
+
+export const VERDICT_COLUMN = 3
 export const CONFIDENCE_COLUMN = 7
+const ABNORMAL_FONT_COLOR = 'FFDC2626'
+const VERDICT_FILTER_MIN_WIDTH = 10
 const TEXT_PADDING = 2
 const TEXT_LINE_HEIGHT = 17
 const ROW_PADDING = 4
@@ -29,7 +34,7 @@ export function createResultsWorkbook(
   return { workbook, sheet }
 }
 
-/** 写入单行结果并统一开启自动换行与置信度左对齐。 */
+/** 写入单行结果并统一开启自动换行与置信度左对齐；判定为异常时标红。 */
 export function appendResultRow(
   sheet: Worksheet,
   values: unknown[],
@@ -37,6 +42,10 @@ export function appendResultRow(
 ): Row {
   const row = sheet.addRow(values)
   row.alignment = { vertical: 'middle', wrapText: true }
+  const verdictCell = row.getCell(VERDICT_COLUMN)
+  if (verdictCell.value === verdictExportText('abnormal')) {
+    verdictCell.font = { color: { argb: ABNORMAL_FONT_COLOR } }
+  }
   row.getCell(confidenceColumn).alignment = { ...row.alignment, horizontal: 'left' }
   return row
 }
@@ -59,9 +68,14 @@ export function fitCells(sheet: Worksheet, preservedColumnStart?: number): void 
       widths[column - 1] = width
     })
   })
+  widths[VERDICT_COLUMN - 1] = Math.max(widths[VERDICT_COLUMN - 1] ?? 0, VERDICT_FILTER_MIN_WIDTH)
   sheet.columns.forEach((column, index) => {
     column.width = widths[index]
   })
+  sheet.autoFilter = {
+    from: { row: 1, column: VERDICT_COLUMN },
+    to: { row: Math.max(1, sheet.rowCount), column: VERDICT_COLUMN }
+  }
 
   sheet.eachRow((row) => {
     let height = row.height ?? 0

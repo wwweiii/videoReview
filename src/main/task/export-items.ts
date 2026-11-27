@@ -18,7 +18,7 @@ export async function writeItemResults(filePath: string, taskId: string, frames:
     { header: '序号' },
     { header: '时间' },
     { header: '判定' },
-    { header: '异常类型' },
+    { header: '异常物品' },
     { header: '异常说明' },
     { header: '证据' },
     { header: '置信度', style: { numFmt: '0.000' } },
