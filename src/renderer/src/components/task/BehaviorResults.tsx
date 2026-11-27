@@ -2,10 +2,11 @@ import { ChevronLeft, ChevronRight, Loader2, Play, RefreshCw, Search, X } from '
 import { useEffect, useMemo, useRef, useState, type JSX } from 'react'
 import { behaviorTime } from '@shared/behavior'
 import { countFrameStats, isTaskActive } from '@shared/task'
-import type { BehaviorWindowRecord, TaskRecord, Verdict } from '@shared/types'
+import type { BehaviorWindowRecord, TaskRecord } from '@shared/types'
 import { frameImageUrl } from '../../lib/ui'
 import { VerdictBadge } from '../common/StatusBadge'
 import { Pagination } from '../common/Pagination'
+import type { FrameFilterKey } from './FrameTable'
 
 const PAGE_SIZE = 10
 
@@ -13,29 +14,42 @@ export function BehaviorResults({ task, onRefresh }: {
   task: TaskRecord
   onRefresh: () => Promise<void>
 }): JSX.Element {
-  const [filter, setFilter] = useState<'all' | Verdict>('all')
+  const [filter, setFilter] = useState<FrameFilterKey>('all')
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<number | null>(null)
   const windows = task.behaviorWindows ?? []
   const stats = task.stats ?? countFrameStats(windows)
   useEffect(() => { setPage(1) }, [filter, query, task.id])
-  const filtered = useMemo(() => windows.filter((window) => {
-    if (filter !== 'all' && window.verdict !== filter) return false
-    return [behaviorTime(window.timestampMs), behaviorTime(window.endTimestampMs),
-      window.categories.join(' '), window.description, window.evidence, window.error]
-      .join(' ').toLowerCase().includes(query.trim().toLowerCase())
-  }), [windows, filter, query])
+  const analyzingWindows = useMemo(() => windows.filter((window) =>
+    window.status === 'pending' || window.status === 'analyzing'
+  ), [windows])
+  const filtered = useMemo(() => {
+    const keyword = query.trim().toLowerCase()
+    const list = filter === 'analyzing' ? analyzingWindows : windows
+    return list.filter((window) => {
+      if (filter === 'abnormal' && window.verdict !== 'abnormal') return false
+      if (filter === 'review' && window.verdict !== 'review') return false
+      if (filter === 'normal' && window.verdict !== 'normal') return false
+      if (filter === 'failed' && window.status !== 'failed') return false
+      if (!keyword) return true
+      return [behaviorTime(window.timestampMs), behaviorTime(window.endTimestampMs),
+        window.categories.join(' '), window.description, window.evidence, window.error]
+        .join(' ').toLowerCase().includes(keyword)
+    })
+  }, [windows, analyzingWindows, filter, query])
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const currentPage = Math.min(page, pages)
-  const tabs = [
-    { key: 'all' as const, label: '全部', count: stats.total },
-    { key: 'abnormal' as const, label: '异常', count: stats.abnormal },
-    { key: 'review' as const, label: '待复核', count: stats.review },
-    { key: 'normal' as const, label: '正常', count: stats.normal },
-    { key: 'failed' as const, label: '失败', count: stats.failed }
+  const tabs: Array<{ key: FrameFilterKey; label: string; count: number }> = [
+    { key: 'all', label: '全部', count: stats.total },
+    { key: 'abnormal', label: '异常', count: stats.abnormal },
+    { key: 'review', label: '待复核', count: stats.review },
+    { key: 'normal', label: '正常', count: stats.normal },
+    { key: 'failed', label: '失败', count: stats.failed },
+    { key: 'analyzing', label: '分析中', count: analyzingWindows.length }
   ]
-  const selectedWindow = windows.find((window) => window.index === selected)
+  const selectedPosition = selected !== null ? windows.findIndex((window) => window.index === selected) : -1
+  const selectedWindow = selectedPosition >= 0 ? windows[selectedPosition] : undefined
   return <>
     <section className="result-card">
       <div className="result-toolbar">
@@ -71,8 +85,15 @@ export function BehaviorResults({ task, onRefresh }: {
             <span className="frame-desc">
               {window.categories.length > 0 ? <span className="category-chips">{window.categories.map((category) =>
                 <span key={category} className="category-chip">{category}</span>)}</span> : null}
-              <span className={window.error ? 'frame-error' : ''}>{window.error || window.description ||
-                (window.verdict === 'normal' ? '未发现指定行为' : window.verdict === 'review' ? '请人工复核' : '等待识别')}</span>
+              <span className={window.status === 'failed' ? 'frame-error' : ''}>{window.status === 'failed'
+                ? window.error || '识别失败'
+                : window.verdict === 'pending'
+                  ? '分析中'
+                  : window.description || (window.verdict === 'normal'
+                    ? '未发现指定行为'
+                    : window.verdict === 'review'
+                      ? '请人工复核'
+                      : window.evidence || '—')}</span>
             </span>
             <span className="frame-confidence">{window.confidence === null ? '—' : `${Math.round(window.confidence * 100)}%`}</span>
           </button>)}
@@ -80,15 +101,18 @@ export function BehaviorResults({ task, onRefresh }: {
       </>}
     </section>
     {selectedWindow ? <BehaviorPreview key={task.id} task={task} window={selectedWindow}
+      position={selectedPosition} total={windows.length}
       onClose={() => setSelected(null)}
-      onPrevious={selectedWindow.index > 0 ? () => setSelected(selectedWindow.index - 1) : undefined}
-      onNext={selectedWindow.index < windows.length - 1 ? () => setSelected(selectedWindow.index + 1) : undefined} /> : null}
+      onPrevious={selectedPosition > 0 ? () => setSelected(windows[selectedPosition - 1].index) : undefined}
+      onNext={selectedPosition < windows.length - 1 ? () => setSelected(windows[selectedPosition + 1].index) : undefined} /> : null}
   </>
 }
 
-function BehaviorPreview({ task, window: segment, onClose, onPrevious, onNext }: {
+function BehaviorPreview({ task, window: segment, position, total, onClose, onPrevious, onNext }: {
   task: TaskRecord
   window: BehaviorWindowRecord
+  position: number
+  total: number
   onClose: () => void
   onPrevious?: () => void
   onNext?: () => void
@@ -128,15 +152,16 @@ function BehaviorPreview({ task, window: segment, onClose, onPrevious, onNext }:
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose, onPrevious, onNext])
   const sample = segment.samples[sampleIndex] ?? segment.samples[0]
-  return <div className="drawer-backdrop" onClick={onClose}>
-    <section className="drawer behavior-drawer" role="dialog" aria-modal="true" aria-labelledby="behavior-preview-title" onClick={(event) => event.stopPropagation()}>
-      <header className="drawer-head">
+  return <div className="drawer-backdrop" onMouseDown={onClose}>
+    <section className="drawer behavior-drawer" role="dialog" aria-modal="true" aria-labelledby="behavior-preview-title" onMouseDown={(event) => event.stopPropagation()}>
+      <header className="drawer-head frame-drawer-head">
         <div className="drawer-head-title">
           <h2 id="behavior-preview-title">{behaviorTime(segment.timestampMs)} — {behaviorTime(segment.endTimestampMs)}</h2>
           <button type="button" className="button button-secondary button-sm drawer-head-nav" onClick={onPrevious} disabled={!onPrevious}>
             <ChevronLeft size={16} />上一片段
           </button>
         </div>
+        <span className="drawer-position">{position + 1} / {total}</span>
         <div className="drawer-head-actions">
           <button type="button" className="button button-secondary button-sm drawer-head-nav" onClick={onNext} disabled={!onNext}>
             下一片段<ChevronRight size={16} />

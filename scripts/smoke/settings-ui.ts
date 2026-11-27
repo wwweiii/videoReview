@@ -172,7 +172,7 @@ export async function verifySettingsUi(videoPath: string, check: Check): Promise
       failedRegion.description = longDescription
       dialog.showSaveDialog = async (_window, options) => {
         check('物品导出保存对话框选用 XLSX', options?.filters?.[0].extensions[0] === 'xlsx' &&
-          options.defaultPath?.endsWith('_结果.xlsx') === true)
+          options.defaultPath?.endsWith('_物品识别结果.xlsx') === true)
         return { canceled: false, filePath: exportPath }
       }
       await click('.detail-actions button', '导出')

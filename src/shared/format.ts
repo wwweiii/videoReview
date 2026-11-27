@@ -36,3 +36,16 @@ export function formatTimeMs(ms: number): string {
   const s = totalSeconds % 60
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
+
+/** 紧凑时间点展示：小于 1 小时为 m:ss，达到 1 小时为 h:mm:ss */
+export function formatCompactTimeMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0:00'
+  const totalSeconds = Math.floor(Math.round(ms) / 1000)
+  const h = Math.floor(totalSeconds / 3600)
+  const m = Math.floor((totalSeconds % 3600) / 60)
+  const s = totalSeconds % 60
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+  return `${m}:${String(s).padStart(2, '0')}`
+}

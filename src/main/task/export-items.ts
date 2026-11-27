@@ -1,33 +1,20 @@
 import { nativeImage, type NativeImage } from 'electron'
-import { Workbook, type Cell, type Worksheet } from 'exceljs'
-import { randomUUID } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
+import type { Worksheet } from 'exceljs'
 import fs from 'node:fs/promises'
-import path from 'node:path'
-import { finished } from 'node:stream/promises'
-import { setTimeout as delay } from 'node:timers/promises'
 import { clampNumber, formatTimeMs } from '@shared/format'
 import { verdictExportText } from '@shared/task'
 import type { FrameRecord, RegionRecord } from '@shared/types'
 import { resolveFrameImagePath } from '../paths'
+import { appendResultRow, createResultsWorkbook, fitCells, saveWorkbook } from './export-workbook'
 
 const IMAGE_WIDTH = 300
 const IMAGE_HEIGHT = 168
-const CONFIDENCE_COLUMN = 7
 const PREVIEW_COLUMN = 8
 const LOCATION_COLUMN = 9
 const UNAVAILABLE_IMAGE = '帧图片不可用'
-const TEXT_PADDING = 2
-const TEXT_LINE_HEIGHT = 17
-const ROW_PADDING = 4
-const PREFERRED_COLUMN_WIDTH = 60
-const MAX_COLUMN_WIDTH = 255
-const MAX_ROW_HEIGHT = 409
 
 export async function writeItemResults(filePath: string, taskId: string, frames: FrameRecord[]): Promise<void> {
-  const workbook = new Workbook()
-  const sheet = workbook.addWorksheet('物品识别结果', { views: [{ state: 'frozen', ySplit: 1 }] })
-  sheet.columns = [
+  const { workbook, sheet } = createResultsWorkbook('物品识别结果', [
     { header: '序号' },
     { header: '时间' },
     { header: '判定' },
@@ -37,16 +24,12 @@ export async function writeItemResults(filePath: string, taskId: string, frames:
     { header: '置信度', style: { numFmt: '0.000' } },
     { header: '预览', width: 0 },
     { header: '异常定位', width: 0 }
-  ]
-  const header = sheet.getRow(1)
-  header.height = 22
-  header.font = { bold: true }
-  header.alignment = { vertical: 'middle' }
+  ])
 
   // 在异步读图前固定结果，避免仍在处理的任务在导出期间混入新判定。
   const snapshot = frames.map((frame) => ({ ...frame }))
   for (const frame of snapshot) {
-    const row = sheet.addRow([
+    const row = appendResultRow(sheet, [
       frame.index + 1,
       formatTimeMs(frame.timestampMs),
       verdictExportText(frame.verdict),
@@ -55,8 +38,6 @@ export async function writeItemResults(filePath: string, taskId: string, frames:
       frame.evidence || null,
       frame.confidence
     ])
-    row.alignment = { vertical: 'middle', wrapText: true }
-    row.getCell(CONFIDENCE_COLUMN).alignment = { ...row.alignment, horizontal: 'left' }
     const bytes = await readFrameImage(taskId, frame.fileName)
     const original = bytes && nativeImage.createFromBuffer(bytes)
     if (!bytes || !original || original.isEmpty()) {
@@ -75,46 +56,8 @@ export async function writeItemResults(filePath: string, taskId: string, frames:
     const annotated = drawRegions(original, frame.regions)
     if (annotated) addFrameImage(sheet, row.number, LOCATION_COLUMN, annotated, 'jpeg', size)
   }
-  fitCells(sheet)
-
-  const temporary = path.join(path.dirname(filePath), '.videoreview-' + randomUUID() + '.tmp')
-  try {
-    await writeWorkbook(workbook, temporary)
-    await replaceExportFile(temporary, filePath)
-  } finally {
-    await fs.rm(temporary, { force: true }).catch(() => undefined)
-  }
-}
-
-async function writeWorkbook(workbook: Workbook, filePath: string): Promise<void> {
-  const output = createWriteStream(filePath, { flags: 'wx' })
-  // Windows 重命名前需要等待底层文件句柄关闭，包括写入失败时。
-  const closed = new Promise<void>((resolve) => { output.once('close', resolve) })
-  try {
-    await Promise.all([
-      finished(output, { cleanup: true }),
-      workbook.xlsx.write(output, { zip: { compression: 'STORE' } })
-    ])
-  } finally {
-    output.destroy()
-    await closed
-  }
-}
-
-async function replaceExportFile(temporary: string, destination: string): Promise<void> {
-  for (const retryDelay of [100, 250, 500, 0]) {
-    try {
-      await fs.rename(temporary, destination)
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') throw error
-      if (retryDelay === 0) {
-        throw new Error('无法保存 Excel。请关闭已打开的同名文件后重试，或改用其他文件名或有写入权限的目录。', { cause: error })
-      }
-      await delay(retryDelay)
-    }
-  }
+  fitCells(sheet, PREVIEW_COLUMN)
+  await saveWorkbook(workbook, filePath)
 }
 
 function addFrameImage(
@@ -127,70 +70,6 @@ function addFrameImage(
   // ExcelJS 在 Node.js 中接收 Buffer，但其声明把 buffer 参数定义为 ArrayBuffer。
   const imageId = sheet.workbook.addImage({ buffer: bytes as unknown as ArrayBuffer, extension })
   sheet.addImage(imageId, { tl: { col: column - 1 + 0.08, row: row - 1 + 0.02 }, ext: size })
-}
-
-function fitCells(sheet: Worksheet): void {
-  const widths = sheet.columns.map((column, index) => index + 1 >= PREVIEW_COLUMN ? column.width ?? 0 : 0)
-  sheet.eachRow((row) => {
-    row.eachCell((cell, column) => {
-      const lines = cellLines(cell)
-      const naturalWidth = lines.reduce((longest, line) => Math.max(longest, textWidth(line)), 0) + TEXT_PADDING
-      const limit = Math.ceil(Math.min(naturalWidth, MAX_COLUMN_WIDTH))
-      let width = Math.max(widths[column - 1], Math.min(limit, PREFERRED_COLUMN_WIDTH))
-      // 如果常规列宽会让这一行超高，优先加宽列，保留更多文本可见。
-      while (width < limit && getTextHeight(lines, width) > MAX_ROW_HEIGHT) {
-        width = Math.min(limit, Math.ceil(width * 1.5))
-      }
-      widths[column - 1] = width
-    })
-  })
-  sheet.columns.forEach((column, index) => { column.width = widths[index] })
-
-  sheet.eachRow((row) => {
-    let height = row.height ?? 0
-    row.eachCell((cell, column) => {
-      height = Math.max(height, getTextHeight(cellLines(cell), widths[column - 1]))
-    })
-    row.height = Math.min(height, MAX_ROW_HEIGHT)
-  })
-}
-
-function cellLines(cell: Cell): string[] {
-  const text = typeof cell.value === 'number' && cell.numFmt === '0.000'
-    ? cell.value.toFixed(3)
-    : cell.text
-  return text.split(/\r\n|\r|\n/)
-}
-
-function textWidth(text: string): number {
-  let width = 0
-  for (const char of text) {
-    if (char === '\t') width += 4
-    else if (char.charCodeAt(0) > 127) width += 2.25
-    else width += /[MW@%&]/.test(char) ? 1.5 : 1
-  }
-  return width
-}
-
-function getTextHeight(lines: string[], columnWidth: number): number {
-  const availableWidth = Math.max(1, columnWidth - TEXT_PADDING)
-  let lineCount = lines.length
-  for (const line of lines) {
-    let usedWidth = 0
-    // 英文单词整体换行，中文字符逐字估算，保留输入中的手动换行。
-    for (const part of line.trimEnd().match(/[!-~]+|./gu) ?? []) {
-      const partWidth = textWidth(part)
-      if (usedWidth > 0 && usedWidth + partWidth > availableWidth) {
-        lineCount += 1
-        usedWidth = 0
-        if (part === ' ' || part === '\t') continue
-      }
-      const extraLines = Math.ceil(partWidth / availableWidth) - 1
-      lineCount += extraLines
-      usedWidth += partWidth - extraLines * availableWidth
-    }
-  }
-  return lineCount * TEXT_LINE_HEIGHT + ROW_PADDING
 }
 
 async function readFrameImage(taskId: string, fileName: string): Promise<Buffer | null> {

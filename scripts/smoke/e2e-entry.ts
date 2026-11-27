@@ -3,6 +3,7 @@
  * 真实 ffmpeg 抽帧 → 判定 → 定位 → task.json → 失败重试。
  */
 import { app, dialog, nativeImage, net } from 'electron'
+import { Workbook } from 'exceljs'
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
@@ -286,23 +287,35 @@ async function main(): Promise<void> {
     const behaviorHash = crypto.createHash('sha256').update(fs.readFileSync(behaviorFramePath)).digest('hex')
     const behaviorDiagnostic = await getFrameDiagnostics(behaviorTask.id, 0)
     check('行为模型请求直接使用按 75% 抽取的图片', behaviorDiagnostic.callTraces.some((trace) => trace.operation === '行为判定' && trace.requestBody.includes(`sha256=${behaviorHash}`)))
-    const behaviorCsv = path.join(getDataDir(), '行为导出.csv')
+    const behaviorXlsx = path.join(getDataDir(), '行为导出.xlsx')
     const showSaveDialog = dialog.showSaveDialog
+    const savedBehaviorDescription = behaviorTask.behaviorWindows![0].description
+    const longBehaviorDescription = '画面中人员出现持续奔跑与反复挥手动作，请复核完整过程。'.repeat(12)
     try {
+      behaviorTask.behaviorWindows![0].description = longBehaviorDescription
       dialog.showSaveDialog = async (optionsOrWindow, options) => {
         const picker = options ?? optionsOrWindow as Electron.SaveDialogOptions
-        check('行为导出保存对话框选用 CSV', picker.filters?.[0].extensions[0] === 'csv' &&
-          picker.defaultPath?.endsWith('_行为识别结果.csv') === true)
-        return { canceled: false, filePath: behaviorCsv }
+        check('行为导出保存对话框选用 XLSX', picker.filters?.[0].extensions[0] === 'xlsx' &&
+          picker.defaultPath?.endsWith('_行为识别结果.xlsx') === true)
+        return { canceled: false, filePath: behaviorXlsx }
       }
       await exportTaskResults(behaviorTask.id)
     } finally {
+      behaviorTask.behaviorWindows![0].description = savedBehaviorDescription
       dialog.showSaveDialog = showSaveDialog
     }
-    const csv = fs.readFileSync(behaviorCsv, 'utf8')
-    check('行为导出保留 UTF-8 BOM、原表头和全部片段', csv.startsWith(
-      '\uFEFF"序号","开始时间","结束时间","判定","行为类别","行为说明","证据","置信度","采样帧数","错误"\r\n'
-    ) && csv.split('\r\n').length === behaviorTask.behaviorWindows!.length + 1)
+    const behaviorWorkbook = new Workbook()
+    await behaviorWorkbook.xlsx.readFile(behaviorXlsx)
+    const behaviorSheet = behaviorWorkbook.getWorksheet('行为识别结果')!
+    check('行为工作簿每片段一行，包含七个指定列', behaviorSheet.rowCount === behaviorTask.behaviorWindows!.length + 1 &&
+      JSON.stringify(behaviorSheet.getRow(1).values) === JSON.stringify([undefined, '序号', '时间', '判定',
+        '行为类别', '行为说明', '证据', '置信度']))
+    check('行为工作簿时间格式为 x:xx-x:xx 且自动调整列宽与行高',
+      behaviorSheet.getRow(2).getCell(2).value === '0:00-0:02' &&
+      behaviorSheet.getColumn(1).width! < behaviorSheet.getColumn(5).width! &&
+      behaviorSheet.getRow(2).height! > behaviorSheet.getRow(3).height! &&
+      behaviorSheet.getRow(2).getCell(5).alignment.wrapText === true &&
+      behaviorSheet.getRow(2).getCell(5).value === longBehaviorDescription)
 
     saveSettings({ ...settingsAfterUi, section: 'items', judgmentImage: { scalePercent: 100 } })
     const beforeRetry = await (await fetch(`http://127.0.0.1:${port}/health`)).json()

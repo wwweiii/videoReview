@@ -24,7 +24,10 @@ import { cancelActiveTask, getFrameDiagnostics, getTask, getTaskView, initialize
 import { taskSession } from '../../src/main/task/session'
 import { createSettingsAutosave, registerSettingsFlush, flushPendingSettings } from '../../src/renderer/src/lib/settings-autosave'
 import { normalizeImageScalePercent } from '../../src/shared/image'
+import { formatCompactTimeMs } from '../../src/shared/format'
+import { writeBehaviorResults } from '../../src/main/task/export-behavior'
 import { getModelCallTrace, listModelCallTraces, recordModelCallTrace } from '../../src/main/model/call-history'
+import { Workbook } from 'exceljs'
 
 const originalFetch = globalThis.fetch
 const tests = []
@@ -674,6 +677,53 @@ test('行为识别取消同样等待请求退出并保存失败片段', async ()
   assert.equal(value.behaviorWindows[0].status, 'failed')
   assert.equal(taskSession.activeRuns.has(summary.id), false)
   assert.equal(JSON.parse(fs.readFileSync(taskFile(value), 'utf8')).status, 'cancelled')
+})
+test('行为导出写入七列 XLSX 工作簿，使用 x:xx-x:xx 时间并自动调整单元格大小', async () => {
+  assert.equal(formatCompactTimeMs(0), '0:00')
+  assert.equal(formatCompactTimeMs(2000), '0:02')
+  assert.equal(formatCompactTimeMs(65000), '1:05')
+  assert.equal(formatCompactTimeMs(3661000), '1:01:01')
+  const outPath = path.join(process.env.VIDEOREVIEW_DATA_DIR, 'behavior-export-test.xlsx')
+  const longText = '人员持续奔跑并挥手示意，请人工复核完整过程。'.repeat(10)
+  await writeBehaviorResults(outPath, [
+    {
+      ...newFrame(0, 0, 'a.jpg'),
+      endTimestampMs: 2000,
+      samples: [],
+      status: 'completed',
+      verdict: 'abnormal',
+      categories: ['奔跑', '挥手'],
+      description: longText,
+      evidence: '0:00-0:02 画面可见快速奔跑',
+      confidence: 0.92
+    },
+    {
+      ...newFrame(1, 60000, 'b.jpg'),
+      endTimestampMs: 62000,
+      samples: [],
+      status: 'completed',
+      verdict: 'normal',
+      categories: [],
+      description: '',
+      evidence: '',
+      confidence: 0.98
+    }
+  ])
+  const workbook = new Workbook()
+  await workbook.xlsx.readFile(outPath)
+  const sheet = workbook.getWorksheet('行为识别结果')
+  assert.ok(sheet)
+  assert.deepEqual(sheet.getRow(1).values.slice(1), ['序号', '时间', '判定', '行为类别', '行为说明', '证据', '置信度'])
+  assert.equal(sheet.getRow(2).getCell(1).value, 1)
+  assert.equal(sheet.getRow(2).getCell(2).value, '0:00-0:02')
+  assert.equal(sheet.getRow(2).getCell(3).value, '异常')
+  assert.equal(sheet.getRow(2).getCell(4).value, '奔跑、挥手')
+  assert.equal(sheet.getRow(2).getCell(5).value, longText)
+  assert.equal(sheet.getRow(2).getCell(6).value, '0:00-0:02 画面可见快速奔跑')
+  assert.equal(sheet.getRow(2).getCell(7).value, 0.92)
+  assert.equal(sheet.getRow(3).getCell(2).value, '1:00-1:02')
+  assert.ok(sheet.getColumn(1).width < sheet.getColumn(5).width)
+  assert.ok(sheet.getRow(2).height > sheet.getRow(3).height)
 })
 addPerformanceChecks({ test, task, initial, getConfig: () => config, response, normal })
 
